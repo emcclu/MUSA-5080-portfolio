@@ -1,0 +1,272 @@
+---
+title: "Week 10: Geographic CV + Logistic Regression I"
+description: "First impressions, and getting the workflow running."
+date: 2026-11-06
+---
+
+The pipeline, still
+## outcome → unit of analysis → features → model → CV → prediction → decision
+Today touches CV, then model, and ends at decision.
+
+Geographic cross-validation:which kind?
+
+Random folds vs. district folds
+
+Why random folds flatter a spatial model:
+Every random test cell is surrounded by training cells
+Neighbors have nearly the same features and nearly the same outcome
+The model has effectively seen the answer next door: proximity leakage
+Distance-to-hotspot makes it worse: neighbors share almost the same distance
+Geographic CV is the fix for proximity leakage.
+
+Step 1: give every cell a police district
+
+Use the centroid, so a cell on a boundary goes to exactly one district.
+
+```{r}
+cell_district <- st_centroid(fishnet)%>%
+  st_join(police_districts %>% select(district = dist_num))%>%
+  st_drop_geometry()%>%
+  select(cell_id, district)
+
+fishnet <- fishnet %>%
+  left_join(cell_district, by = "cell_id") %>%
+  filter(!is.na(district))
+```
+
+Step 2: hide one district at a time
+```{r}
+districts <- unique(fishnet$district)
+
+cv_results <- map_dfr(districts, function(d) {
+  train <- fishnet %>% filter(district != d) %>% st_drop_geometry()
+  test  <- fishnet %>% filter(district == d) %>% st_drop_geometry()
+
+  fit <- glm(burglaries ~ cars_cnt + log_light_nn1 + log_graffiti_nn3 +
+               loop_mi + dist_hotspot,
+             family = poisson, data = train)
+
+  test %>%
+    mutate(pred = predict(fit, newdata = test, type = "response")) %>%
+    summarize(district = d, n_cells = n(),
+              mae = mean(abs(burglaries - pred)))
+})
+```
+
+For each district: hide it, fit on the rest, predict it, score it.
+
+Step 3: where does it fail?
+
+```{r}
+police_districts %>%
+  left_join(cv_results, by = c("dist_num" = "district")) %>%
+  ggplot() +
+  geom_sf(aes(fill = mae), color = "white") +
+  scale_fill_viridis_c(name = "MAE") +
+  theme_void()
+```
+
+The error is not the same everywhere
+Check n_cells: tiny folds give noisy errors
+A decision about a person
+A decision with real consequences
+A corrections department wants to predict whether a person released from jail will be rearrested within two years.
+
+The data
+ProPublica’s Broward County, FL file: everyone screened with COMPAS in 2013–14, followed for two years.
+
+```{r}
+compas <- read_csv("https://raw.githubusercontent.com/propublica/compas-analysis/master/compas-scores-two-years.csv") %>%
+  filter(days_b_screening_arrest >= -30,
+         days_b_screening_arrest <=  30,
+         is_recid != -1,
+         c_charge_degree != "O",
+         score_text != "N/A") %>%
+  mutate(male      = as.integer(sex == "Male"),
+         felony    = as.integer(c_charge_degree == "F"),
+         juv_total = juv_fel_count + juv_misd_count + juv_other_count)
+```
+
+6,172 people. 45.5% rearrested within two years.
+
+## Today’s Focus: a 0/1 outcome.
+
+Before any math: the outcome is a record
+two_year_recid is a new arrest, not a new crime
+priors_count is past arrests and convictions
+Why not OLS on 0/1?
+
+Above 1 at high priors. Impossible probabilities.
+
+Same problem as last week
+OLS predicted…	Fix
+Last week	negative burglaries	model log(expected count)
+Today	probabilities outside 0–1	model a transformed probability
+Which transformation? We build it in two steps.
+
+## Probability → odds → log-odds
+Step 1: odds
+\[\text{odds} = \frac{p}{1 - p}\]
+
+How many times more likely it happens than doesn’t.
+
+p = 0.8 → 0.8 / 0.2 = 4 (“4 to 1”)
+p = 0.5 → 0.5 / 0.5 = 1 (“even odds”)
+Your turn: p = 0.9? p = 0.1?
+
+Broward: p = 0.455 → odds = 0.835. For every 100 people not rearrested, about 84 are.
+
+Step 2: log-odds
+\[\text{log-odds} = \log\left(\frac{p}{1 - p}\right)\]
+
+Natural log.
+
+The ladder
+probability	odds	log-odds
+0.01	0.01	−4.6
+0.10	0.11	−2.2
+0.50	1	0
+0.80	4	1.4
+0.90	9	2.2
+0.99	99	4.6
+Each step stretches the scale
+range
+probability	0 to 1
+odds	0 to ∞
+log-odds	−∞ to +∞
+A straight line can produce any number. So we fit the straight line on the log-odds scale.
+
+Notice the symmetry
+p = 0.5 → log-odds 0
+p = 0.1 and p = 0.9 → −2.2 and +2.2
+Positive log-odds: more likely than not. Negative log-odds: less likely than not.
+
+About that link
+Poisson (last week)	Logistic (today)
+What we model	log(expected count)	log(odds)
+Link	log	logit
+R	family = poisson	family = binomial
+Transform so a line can’t produce nonsense. Fit the line there. Transform back.
+
+The S-curve
+The model
+\[\log\left(\frac{p}{1 - p}\right) = \beta_0 + \beta_1 x_1 + \beta_2 x_2 + \dots\]
+
+Solved for p:
+
+\[p = \frac{1}{1 + e^{-(\beta_0 + \beta_1 x_1 + \dots)}}\]
+
+Don’t memorize it. Know what it does: any number in, a number between 0 and 1 out.
+
+The sigmoid
+
+Steepest in the middle. Flat at the edges. Remember this for the coefficients.
+
+Fit a line, read a curve
+
+Inside the model, it’s always a straight line. Same as OLS.
+
+Fit a line, read a curve
+
+The link translates the line into probability. The S-curve is the line, seen in probability units.
+
+Fit a line, read a curve
+
+Binomial describes the noise: at 11 priors, 78% of people like this are rearrested and 22% aren’t. Each person is still a 0 or a 1.
+
+Same picture, last week’s model
+
+Poisson: a line in log(count), an exponential curve in counts, and Poisson scatter around it, wider where the count is higher.
+
+Three layers
+the line lives in	after translating	real outcomes scatter by
+OLS	price	still a line	normal
+Poisson	log(expected count)	exponential curve	Poisson
+Logistic	log-odds	S-curve	binomial
+The link lets a straight line predict something that has limits.
+
+Fitting it
+recid_fit <- glm(two_year_recid ~ age + priors_count + male + felony + juv_total,
+                 family = binomial,
+                 data = compas)
+
+summary(recid_fit)
+
+Only family changed.
+No R², no RMSE. Fit by maximum likelihood: the β’s that make the observed 0s and 1s most likely.
+We left race out. Is the model race-blind? (Next week.)
+
+Remember!
+predict(recid_fit, type = "link")      # log-odds   <- the DEFAULT
+predict(recid_fit, type = "response")  # probability
+
+Negative predictions?
+
+You forgot type = "response". You’re looking at log-odds.
+
+Reading coefficients
+The output
+term	log-odds	odds ratio
+age (per year)	−0.044	0.96
+priors_count (per prior)	0.160	1.17
+male	0.328	1.39
+felony charge	0.229	1.26
+juv_total (per juvenile record)	0.135	1.14
+One row, three readings: priors_count.
+
+Reading 1: log-odds
+Each additional prior raises the log-odds of rearrest by 0.16.
+
+True. Nobody thinks in log-odds.
+
+Reading 2: the odds ratio
+exp(coef(recid_fit))
+
+e0.16 = 1.17
+
+Each additional prior multiplies the odds by 1.17: about 17% higher odds.
+
+Your turn: read age (OR = 0.96).
+
+Reading odds ratios
+Odds ratio	Meaning
+= 1	no association
+> 1	higher odds
+< 1	lower odds
+(OR − 1) × 100 = percent change in the odds
+
+Last week, exp(coef()) on Poisson gave a rate ratio. Same move, different scale.
+
+Reading 3: probability
+Two people from the model. Both male, felony charge, no juvenile record. Add one prior:
+
+person	priors	predicted p	+ 1 prior	change
+age 22	0	0.488	0.528	+4.0 pts
+age 50	0	0.218	0.246	+2.8 pts
+Both people’s odds went up 17%. Their probabilities didn’t move the same.
+
+Back to the S-curve: the 22-year-old is near the steep middle.
+
+## Constant on the odds,not on the probability!
+
+Odds ratios explain the model. Probabilities make the decision.
+
+From probability to decision:
+Probability in, yes/no out
+The model gives p. A parole board decides yes or no.
+
+\[\text{label "high risk" if } p \geq \text{threshold}\]
+
+What threshold?
+
+Here the base rate is 45.5%, so 0.5 isn’t crazy. On last week’s grid, almost no cell would cross it.
+
+0.5 is a default - our job is determine what works best for our specific case
+
+The confusion matrix
+rearrested	not rearrested
+labeled high risk	true positive (TP)	false positive (FP)
+labeled low risk	false negative (FN)	true negative (TN)
+Sensitivity = TP / (TP + FN): of people rearrested, how many did we flag?
+Specificity = TN / (TN + FP): of people not rearrested, how many did we leave alone?
+A false positive is a person labeled high risk who was not rearrested.
