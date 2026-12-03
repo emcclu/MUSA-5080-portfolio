@@ -1,6 +1,6 @@
 ---
 title: "Week 10: Geographic CV + Logistic Regression I"
-description: "First impressions, and getting the workflow running."
+description: "Logistic regression for recidivism"
 date: 2026-11-06
 ---
 
@@ -23,7 +23,7 @@ Step 1: give every cell a police district
 
 Use the centroid, so a cell on a boundary goes to exactly one district.
 
-```{r}
+```
 cell_district <- st_centroid(fishnet)%>%
   st_join(police_districts %>% select(district = dist_num))%>%
   st_drop_geometry()%>%
@@ -35,7 +35,7 @@ fishnet <- fishnet %>%
 ```
 
 Step 2: hide one district at a time
-```{r}
+```
 districts <- unique(fishnet$district)
 
 cv_results <- map_dfr(districts, function(d) {
@@ -57,7 +57,7 @@ For each district: hide it, fit on the rest, predict it, score it.
 
 Step 3: where does it fail?
 
-```{r}
+```
 police_districts %>%
   left_join(cv_results, by = c("dist_num" = "district")) %>%
   ggplot() +
@@ -75,7 +75,7 @@ A corrections department wants to predict whether a person released from jail wi
 The data
 ProPublica’s Broward County, FL file: everyone screened with COMPAS in 2013–14, followed for two years.
 
-```{r}
+```
 compas <- read_csv("https://raw.githubusercontent.com/propublica/compas-analysis/master/compas-scores-two-years.csv") %>%
   filter(days_b_screening_arrest >= -30,
          days_b_screening_arrest <=  30,
